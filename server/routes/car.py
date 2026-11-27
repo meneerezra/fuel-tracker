@@ -5,7 +5,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import database
 from models.car import Car
 from models.fuel_type import FuelType
-from models.validation import Consumption, CountryCode, Km, Name
+from models.validation import Consumption, CountryCode, Km, Name, TripKm
 from services.fuel_prices import (
     CountryNotFoundError,
     FuelPriceServiceError,
@@ -94,7 +94,7 @@ class EditCar(BaseModel):
     id: int
     name: Name
     km_threshold: Km
-    km_driven: Km
+    km_driven: TripKm
     total_km_driven: Km
     consumption: Consumption
     fuel_type: FuelType

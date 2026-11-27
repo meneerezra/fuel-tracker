@@ -121,51 +121,32 @@ class _CarPageState extends State<CarPage> {
     });
   }
 
-  /// Resets the trip after paying for the km driven. The odometer is kept.
-  Future<void> _markAsPaid() async {
-    CarPrice? price;
-    try {
-      price = await _price;
-    } catch (_) {
-      // Still allow resetting when the price is not available.
-    }
-    if (!mounted) return;
-    final owed = _owed(_car, price);
-    final km = formatKm(_car.kmDriven);
-
-    final confirmed = await showDialog<bool>(
+  /// Pays in euros, for example in cash. The euros are turned into km at the
+  /// current price and taken off the trip. Paying more than owed makes the
+  /// trip negative: a credit taken off the next km driven.
+  Future<void> _payCash(CarPrice price) async {
+    final pricePerKm = _pricePerKm(_car, price)!;
+    final euros = await showModalBottomSheet<double>(
       context: context,
-      builder: (context) => AlertDialog(
-        icon: const Icon(Icons.payments_outlined),
-        title: const Text('Mark as paid?'),
-        content: Text(
-          owed == null
-              ? 'The trip of $km km is reset to 0 km.'
-              : 'You paid €${owed.toStringAsFixed(2)} for $km km. '
-                    'The trip is reset to 0 km.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Mark as paid'),
-          ),
-        ],
-      ),
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) =>
+          _PaySheet(pricePerKm: pricePerKm, tripKm: _car.kmDriven),
     );
-    if (confirmed != true) return;
+    if (euros == null || euros <= 0 || !mounted) return;
 
-    final paid = await _saveKm(_repository.resetTrip);
-    if (!paid || !mounted) return;
+    final km = _kmForEuros(euros, pricePerKm, _car.kmDriven);
+    final car = await _repository.payKm(_car, km);
+    if (!mounted) return;
+    setState(() => _car = car);
+    final credit = car.kmDriven < 0
+        ? ', ${formatKm(-car.kmDriven)} km credit'
+        : '';
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          owed == null
-              ? 'Trip reset'
-              : 'Paid €${owed.toStringAsFixed(2)}, trip reset',
+          'Paid €${euros.toStringAsFixed(2)}, '
+          '${formatKm(km)} km off the trip$credit',
         ),
       ),
     );
@@ -285,6 +266,7 @@ class _CarPageState extends State<CarPage> {
     required double initial,
     required String suffix,
     int decimals = 0,
+    bool allowNegative = false,
   }) {
     return _showNumberDialog(
       context,
@@ -292,6 +274,7 @@ class _CarPageState extends State<CarPage> {
       initial: initial,
       suffix: suffix,
       decimals: decimals,
+      allowNegative: allowNegative,
     );
   }
 
@@ -361,29 +344,25 @@ class _CarPageState extends State<CarPage> {
               ),
             ),
             const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(child: _ThresholdBar(car: _car)),
-                if (widget.isOwner)
-                  FilledButton.tonalIcon(
-                    onPressed: _saving || _car.kmDriven == 0
-                        ? null
-                        : _markAsPaid,
-                    icon: const Icon(Icons.check_circle_outline),
-                    label: const Text('Paid'),
-                  ),
-              ],
-            ),
+            _ThresholdBar(car: _car),
             SizedBox(height: screenHeight * 0.03),
             _CarHero(height: screenHeight * 0.22),
             SizedBox(height: screenHeight * 0.03),
             FutureBuilder<CarPrice>(
               future: _price,
-              builder: (context, snapshot) => _PriceRow(
-                car: _car,
-                price: snapshot.data,
-                error: snapshot.error,
-              ),
+              builder: (context, snapshot) {
+                final price = snapshot.data;
+                final canPay =
+                    widget.isOwner &&
+                    !_saving &&
+                    (_pricePerKm(_car, price) ?? 0) > 0;
+                return _PriceRow(
+                  car: _car,
+                  price: price,
+                  error: snapshot.error,
+                  onPay: canPay ? () => _payCash(price!) : null,
+                );
+              },
             ),
             if (widget.isOwner) ...[
               const SizedBox(height: 16),
@@ -396,7 +375,9 @@ class _CarPageState extends State<CarPage> {
             _InfoTile(
               icon: Icons.route,
               title: 'Trip',
-              subtitle: 'Driven since last payment',
+              subtitle: _car.kmDriven < 0
+                  ? 'Paid ahead, taken off the next km'
+                  : 'Driven since last payment',
               value: '${formatKm(_car.kmDriven)} km',
               onTap: _saving || !widget.isOwner
                   ? null
@@ -406,6 +387,8 @@ class _CarPageState extends State<CarPage> {
                         initial: _car.kmDriven,
                         suffix: 'km',
                         decimals: 1,
+                        // Negative is a credit.
+                        allowNegative: true,
                       );
                       if (km != null) {
                         await _saveKm((car) => _repository.setTrip(car, km));
@@ -549,14 +532,36 @@ String formatKm(double km) {
   return text.endsWith('.0') ? text.substring(0, text.length - 2) : text;
 }
 
-/// Money owed for the km driven since the last payment.
-double? _owed(Car car, CarPrice? price) {
+/// Cost of one km, null when there is no price.
+double? _pricePerKm(Car car, CarPrice? price) {
   final fuelPrice = price?.fuelPrice;
   // Use the unrounded fuel price when the server sends it.
-  final pricePerKm = fuelPrice != null
+  return fuelPrice != null
       ? fuelPrice * car.consumption / 100
       : price?.pricePerKm;
+}
+
+/// Km paid off by [euros]. Paying exactly the owed amount shown, in cents,
+/// clears the trip without leaving a few meters.
+double _kmForEuros(double euros, double pricePerKm, double tripKm) {
+  final owed = pricePerKm * tripKm;
+  if (tripKm > 0 && (euros * 100).round() == (owed * 100).round()) {
+    return tripKm;
+  }
+  return euros / pricePerKm;
+}
+
+/// Money owed for the km driven since the last payment. Negative when more
+/// was paid: a credit.
+double? _owed(Car car, CarPrice? price) {
+  final pricePerKm = _pricePerKm(car, price);
   return pricePerKm == null ? null : pricePerKm * car.kmDriven;
+}
+
+/// Euros without decimals when they are whole, like the km counter.
+String _formatEuros(double euros) {
+  final text = euros.toStringAsFixed(2);
+  return text.endsWith('.00') ? text.substring(0, text.length - 3) : text;
 }
 
 String _fuelTypeLabel(FuelType fuelType) {
@@ -597,8 +602,10 @@ class _ThresholdBar extends StatelessWidget {
         ),
         const SizedBox(width: 12),
         Text(
-          '${formatKm(car.kmDriven)} / '
-          '${formatKm(car.kmTreshold)} km',
+          car.kmDriven < 0
+              ? '${formatKm(-car.kmDriven)} km credit'
+              : '${formatKm(car.kmDriven)} / '
+                    '${formatKm(car.kmTreshold)} km',
           style: theme.textTheme.titleMedium,
         ),
       ],
@@ -656,7 +663,10 @@ class _PriceRow extends StatelessWidget {
   final CarPrice? price;
   final Object? error;
 
-  const _PriceRow({required this.car, this.price, this.error});
+  /// Opens the pay menu from the owed tile. Null when paying is not possible.
+  final VoidCallback? onPay;
+
+  const _PriceRow({required this.car, this.price, this.error, this.onPay});
 
   @override
   Widget build(BuildContext context) {
@@ -679,9 +689,11 @@ class _PriceRow extends StatelessWidget {
       children: [
         _PriceTile(
           icon: Icons.payments_outlined,
-          label: 'Owed',
-          value: euro(owed),
+          // More paid than owed is a credit for the next km.
+          label: owed != null && owed < 0 ? 'Credit' : 'Owed',
+          value: euro(owed?.abs()),
           highlight: true,
+          onTap: onPay,
         ),
         const SizedBox(width: 12),
         _PriceTile(
@@ -705,12 +717,14 @@ class _PriceTile extends StatelessWidget {
   final String label;
   final String value;
   final bool highlight;
+  final VoidCallback? onTap;
 
   const _PriceTile({
     required this.icon,
     required this.label,
     required this.value,
     this.highlight = false,
+    this.onTap,
   });
 
   @override
@@ -719,38 +733,58 @@ class _PriceTile extends StatelessWidget {
     final scheme = theme.colorScheme;
     final foreground = highlight ? scheme.onPrimaryContainer : scheme.onSurface;
 
+    final labelStyle = theme.textTheme.bodySmall?.copyWith(
+      color: foreground.withValues(alpha: 0.7),
+    );
+
     return Expanded(
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
-        decoration: BoxDecoration(
-          color: highlight
-              ? scheme.primaryContainer
-              : scheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Column(
-          children: [
-            Icon(icon, color: foreground),
-            const SizedBox(height: 8),
-            FittedBox(
-              child: Text(
-                value,
-                style: theme.textTheme.titleLarge?.copyWith(
-                  color: foreground,
-                  fontWeight: FontWeight.w600,
+      child: Material(
+        color: highlight
+            ? scheme.primaryContainer
+            : scheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(16),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
+            child: Column(
+              children: [
+                Icon(icon, color: foreground),
+                const SizedBox(height: 8),
+                FittedBox(
+                  child: Text(
+                    value,
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      color: foreground,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                 ),
-              ),
+                const SizedBox(height: 2),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        label,
+                        style: labelStyle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    // Shows the tile opens a menu.
+                    if (onTap != null)
+                      Icon(
+                        Icons.chevron_right,
+                        size: 14,
+                        color: labelStyle?.color,
+                      ),
+                  ],
+                ),
+              ],
             ),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: foreground.withValues(alpha: 0.7),
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -802,22 +836,38 @@ class _InfoTile extends StatelessWidget {
   }
 }
 
-/// Counter to log driven km. Tap or hold the -/+ buttons, use the quick
-/// chips, or tap the number to type it.
-class _AddKmCard extends StatefulWidget {
-  final bool enabled;
-  final Future<bool> Function(double km) onAdd;
+/// Number with -/+ buttons (tap or hold), quick chips, and tap the number to
+/// type it. Used to add km and to pay in euros.
+class _Counter extends StatefulWidget {
+  final double value;
+  final ValueChanged<double> onChanged;
+  final String Function(double value) format;
 
-  const _AddKmCard({required this.enabled, required this.onAdd});
+  /// Shown under the number.
+  final String unit;
+
+  /// Shown on the chips, for example '+' or '+€'.
+  final String quickPrefix;
+  final List<int> quickAmounts;
+  final String typeTitle;
+  final int typeDecimals;
+
+  const _Counter({
+    required this.value,
+    required this.onChanged,
+    required this.format,
+    required this.unit,
+    required this.quickPrefix,
+    required this.quickAmounts,
+    required this.typeTitle,
+    this.typeDecimals = 1,
+  });
 
   @override
-  State<_AddKmCard> createState() => _AddKmCardState();
+  State<_Counter> createState() => _CounterState();
 }
 
-class _AddKmCardState extends State<_AddKmCard> {
-  static const _quickAmounts = [5, 10, 25, 50];
-
-  double _km = 0;
+class _CounterState extends State<_Counter> {
   Timer? _repeat;
 
   @override
@@ -827,10 +877,10 @@ class _AddKmCardState extends State<_AddKmCard> {
   }
 
   void _change(int delta) {
-    final next = (_km + delta).clamp(0.0, 99999.0);
-    if (next == _km) return;
+    final next = (widget.value + delta).clamp(0.0, 99999.0);
+    if (next == widget.value) return;
     HapticFeedback.selectionClick();
-    setState(() => _km = next);
+    widget.onChanged(next);
   }
 
   void _startRepeat(int delta) {
@@ -848,16 +898,100 @@ class _AddKmCardState extends State<_AddKmCard> {
     _repeat = null;
   }
 
-  Future<void> _typeKm() async {
-    final km = await _showNumberDialog(
+  Future<void> _type() async {
+    final value = await _showNumberDialog(
       context,
-      title: 'Add km',
-      initial: _km,
-      suffix: 'km',
-      decimals: 1,
+      title: widget.typeTitle,
+      initial: widget.value,
+      suffix: widget.unit,
+      decimals: widget.typeDecimals,
     );
-    if (km != null) setState(() => _km = km);
+    if (value != null) widget.onChanged(value);
   }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return Column(
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            _RoundButton(
+              icon: Icons.remove,
+              onTap: widget.value > 0 ? () => _change(-1) : null,
+              onHoldStart: () => _startRepeat(-1),
+              onHoldEnd: _stopRepeat,
+            ),
+            Expanded(
+              child: InkWell(
+                onTap: _type,
+                borderRadius: BorderRadius.circular(12),
+                child: Column(
+                  children: [
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 120),
+                      transitionBuilder: (child, animation) =>
+                          ScaleTransition(scale: animation, child: child),
+                      child: Text(
+                        widget.format(widget.value),
+                        key: ValueKey(widget.value),
+                        style: theme.textTheme.displayMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                    Text(
+                      widget.unit,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            _RoundButton(
+              icon: Icons.add,
+              onTap: () => _change(1),
+              onHoldStart: () => _startRepeat(1),
+              onHoldEnd: _stopRepeat,
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          alignment: WrapAlignment.center,
+          children: [
+            for (final amount in widget.quickAmounts)
+              ActionChip(
+                label: Text('${widget.quickPrefix}$amount'),
+                onPressed: () => _change(amount),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// Counter to log driven km.
+class _AddKmCard extends StatefulWidget {
+  final bool enabled;
+  final Future<bool> Function(double km) onAdd;
+
+  const _AddKmCard({required this.enabled, required this.onAdd});
+
+  @override
+  State<_AddKmCard> createState() => _AddKmCardState();
+}
+
+class _AddKmCardState extends State<_AddKmCard> {
+  double _km = 0;
 
   Future<void> _submit() async {
     final km = _km;
@@ -886,63 +1020,14 @@ class _AddKmCardState extends State<_AddKmCard> {
             ],
           ),
           const SizedBox(height: 12),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              _RoundButton(
-                icon: Icons.remove,
-                onTap: _km > 0 ? () => _change(-1) : null,
-                onHoldStart: () => _startRepeat(-1),
-                onHoldEnd: _stopRepeat,
-              ),
-              Expanded(
-                child: InkWell(
-                  onTap: _typeKm,
-                  borderRadius: BorderRadius.circular(12),
-                  child: Column(
-                    children: [
-                      AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 120),
-                        transitionBuilder: (child, animation) =>
-                            ScaleTransition(scale: animation, child: child),
-                        child: Text(
-                          formatKm(_km),
-                          key: ValueKey(_km),
-                          style: theme.textTheme.displayMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ),
-                      Text(
-                        'km',
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              _RoundButton(
-                icon: Icons.add,
-                onTap: () => _change(1),
-                onHoldStart: () => _startRepeat(1),
-                onHoldEnd: _stopRepeat,
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            alignment: WrapAlignment.center,
-            children: [
-              for (final amount in _quickAmounts)
-                ActionChip(
-                  label: Text('+$amount'),
-                  onPressed: () => _change(amount),
-                ),
-            ],
+          _Counter(
+            value: _km,
+            onChanged: (km) => setState(() => _km = km),
+            format: formatKm,
+            unit: 'km',
+            quickPrefix: '+',
+            quickAmounts: const [5, 10, 25, 50],
+            typeTitle: 'Add km',
           ),
           const SizedBox(height: 12),
           Row(
@@ -962,6 +1047,130 @@ class _AddKmCardState extends State<_AddKmCard> {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Bottom sheet to pay in euros, for example in cash. Paying more than owed
+/// leaves a credit for the next trip. Pops with the euros paid.
+class _PaySheet extends StatefulWidget {
+  final double pricePerKm;
+  final double tripKm;
+
+  const _PaySheet({required this.pricePerKm, required this.tripKm});
+
+  @override
+  State<_PaySheet> createState() => _PaySheetState();
+}
+
+class _PaySheetState extends State<_PaySheet> {
+  double _euros = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final trip = widget.tripKm;
+    final owed = widget.pricePerKm * trip;
+    final km = _kmForEuros(_euros, widget.pricePerKm, trip);
+    // Rounded like it is shown, so a few meters do not count.
+    final after = double.parse((trip - km).toStringAsFixed(1));
+
+    final String result;
+    if (_euros == 0) {
+      result = 'Pick how much you paid';
+    } else if (after > 0) {
+      result = '${formatKm(km)} km off the trip · ${formatKm(after)} km left';
+    } else if (after == 0) {
+      result = 'Pays the whole trip';
+    } else {
+      // The extra km are taken off the next trip.
+      final credit =
+          '${formatKm(-after)} km (€${(-after * widget.pricePerKm).toStringAsFixed(2)}) '
+          'credit for the next trip';
+      result = trip > 0 ? 'Pays the whole trip · $credit' : credit;
+    }
+    final status = owed > 0
+        ? 'Owed €${owed.toStringAsFixed(2)} for ${formatKm(trip)} km'
+        : owed < 0
+        ? 'Credit €${(-owed).toStringAsFixed(2)} for ${formatKm(-trip)} km'
+        : 'Nothing owed';
+
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.payments_outlined, color: scheme.onSurfaceVariant),
+                const SizedBox(width: 8),
+                Text('Pay', style: theme.textTheme.titleMedium),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '$status · €${widget.pricePerKm.toStringAsFixed(3)} per km',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 16),
+            _Counter(
+              value: _euros,
+              onChanged: (euros) => setState(() => _euros = euros),
+              format: (euros) => '€${_formatEuros(euros)}',
+              unit: 'euro',
+              quickPrefix: '+€',
+              quickAmounts: const [5, 10, 20, 50],
+              typeTitle: 'Paid',
+              typeDecimals: 2,
+            ),
+            if (owed > 0) ...[
+              const SizedBox(height: 8),
+              // Fills in the owed amount, in cents, so the trip ends at 0.
+              Center(
+                child: OutlinedButton.icon(
+                  onPressed: () => setState(
+                    () => _euros = double.parse(owed.toStringAsFixed(2)),
+                  ),
+                  icon: const Icon(Icons.done_all),
+                  label: Text('Whole trip · €${owed.toStringAsFixed(2)}'),
+                ),
+              ),
+            ],
+            const SizedBox(height: 16),
+            Text(
+              result,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                TextButton(
+                  onPressed: _euros > 0
+                      ? () => setState(() => _euros = 0)
+                      : null,
+                  child: const Text('Clear'),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: _euros > 0
+                        ? () => Navigator.pop(context, _euros)
+                        : null,
+                    icon: const Icon(Icons.check),
+                    label: Text('Pay €${_formatEuros(_euros)}'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1028,6 +1237,7 @@ Future<double?> _showNumberDialog(
   required double initial,
   required String suffix,
   int decimals = 0,
+  bool allowNegative = false,
 }) async {
   final result = await showDialog<String>(
     context: context,
@@ -1035,11 +1245,14 @@ Future<double?> _showNumberDialog(
       title: title,
       initial: initial.toStringAsFixed(decimals),
       suffix: suffix,
-      keyboardType: TextInputType.numberWithOptions(decimal: decimals > 0),
+      keyboardType: TextInputType.numberWithOptions(
+        decimal: decimals > 0,
+        signed: allowNegative,
+      ),
       validator: (value) {
         final number = _parseNumber(value);
         if (number == null) return 'Enter a number';
-        if (number < 0) return 'Must be 0 or more';
+        if (number < 0 && !allowNegative) return 'Must be 0 or more';
         return null;
       },
     ),

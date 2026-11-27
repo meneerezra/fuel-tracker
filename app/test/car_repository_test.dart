@@ -174,7 +174,7 @@ void main() {
       consumption: 5,
     );
     car = await repository.addKm(car, 20);
-    await repository.resetTrip(car);
+    await repository.setTrip(car, 0);
     await repository.addKm(car, 5);
     await storage.saveCurrentCarId(car.id!);
 
@@ -259,6 +259,30 @@ void main() {
     // Adding the same server again sends the km.
     await connect(repository);
     expect(server.cars.values.single['km_driven'], 8);
+  });
+
+  test('paying takes km off on top of the server, extra is credit', () async {
+    server.addCar('Golf', km: 50);
+    final repository = await start(withServer: true);
+    final golf = (await repository.me()).ownedCars.single;
+
+    server.reachable = false;
+    var car = await repository.payKm(golf, 20);
+    expect(car.kmDriven, 30);
+    expect(car.totalKmDriven, 50);
+    // Paying more than owed leaves a credit.
+    car = await repository.payKm(car, 100);
+    expect(car.kmDriven, -70);
+    car = await repository.addKm(car, 30);
+    expect(car.kmDriven, -40);
+    await repository.sync();
+
+    // Km logged elsewhere in the meantime stay owed.
+    server.cars[golf.id]!['km_driven'] = 200.0;
+    server.reachable = true;
+    await repository.retry();
+    expect(server.cars[golf.id]!['km_driven'], 110);
+    expect(server.cars[golf.id]!['total_km_driven'], 80);
   });
 
   test('uses the saved fuel price without internet', () async {

@@ -32,6 +32,10 @@ class CarChange {
   static const setTrip = 'setTrip';
   static const setOdometer = 'setOdometer';
 
+  /// Takes [value] km off the trip after paying. Below 0 is a credit that is
+  /// taken off the next km driven.
+  static const pay = 'pay';
+
   /// Sets the fields in [fields], with the keys of [Car.toJson].
   static const edit = 'edit';
 
@@ -77,6 +81,7 @@ class CarChange {
       totalKmDriven: car.totalKmDriven + value,
     ),
     resetTrip => car.copyWith(kmDriven: 0),
+    pay => car.copyWith(kmDriven: car.kmDriven - value),
     setTrip => car.copyWith(kmDriven: value),
     setOdometer => car.copyWith(totalKmDriven: value),
     edit => car.copyWith(
@@ -314,8 +319,10 @@ class CarRepository extends ChangeNotifier {
   Future<Car> addKm(Car car, double km) =>
       _change(car, CarChange.add, value: km);
 
-  /// Resets the trip after paying. The odometer is kept.
-  Future<Car> resetTrip(Car car) => _change(car, CarChange.resetTrip);
+  /// Takes [km] off the trip after paying. More than the trip leaves a
+  /// credit: a negative trip. The odometer is kept.
+  Future<Car> payKm(Car car, double km) =>
+      _change(car, CarChange.pay, value: km);
 
   Future<Car> setTrip(Car car, double km) =>
       _change(car, CarChange.setTrip, value: km);
@@ -535,11 +542,19 @@ class CarRepository extends ChangeNotifier {
     final index = _pending.indexOf(create);
     final kmChanges = [
       if (car.kmDriven != 0)
-        CarChange._new(create.userId, serverId, CarChange.setTrip,
-            value: car.kmDriven),
+        CarChange._new(
+          create.userId,
+          serverId,
+          CarChange.setTrip,
+          value: car.kmDriven,
+        ),
       if (car.totalKmDriven != 0)
-        CarChange._new(create.userId, serverId, CarChange.setOdometer,
-            value: car.totalKmDriven),
+        CarChange._new(
+          create.userId,
+          serverId,
+          CarChange.setOdometer,
+          value: car.totalKmDriven,
+        ),
     ];
     _pending.replaceRange(index, index + 1, kmChanges);
     for (var i = 0; i < _pending.length; i++) {
@@ -663,7 +678,10 @@ class CarRepository extends ChangeNotifier {
 
     bool kept(Car car) => !removed.contains(car.id);
     return user.copyWith(
-      ownedCars: [...user.ownedCars, ...created].where(kept).map(apply).toList(),
+      ownedCars: [
+        ...user.ownedCars,
+        ...created,
+      ].where(kept).map(apply).toList(),
       sharedCars: user.sharedCars.where(kept).map(apply).toList(),
     );
   }

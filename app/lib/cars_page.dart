@@ -240,6 +240,11 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
+/// Trip km, or the credit when more was paid than driven.
+String _kmText(Car car) => car.kmDriven < 0
+    ? '${formatKm(-car.kmDriven)} km credit'
+    : '${formatKm(car.kmDriven)} km driven';
+
 class _CarTile extends StatelessWidget {
   final Car car;
   final bool isCurrent;
@@ -261,8 +266,7 @@ class _CarTile extends StatelessWidget {
       leading: const Icon(Icons.directions_car),
       title: Text(car.name),
       subtitle: Text(
-        '${car.fuelType.value} · '
-        '${formatKm(car.kmDriven)} km driven',
+        '${car.fuelType.value} · ${_kmText(car)}',
       ),
       trailing: IconButton(
         tooltip: isCurrent ? 'Current car' : 'Set as current car',

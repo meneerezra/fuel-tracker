@@ -8,7 +8,7 @@ The idea of this app to track how much km I have driven. I then convert it to fu
 - [x] Multiple cars per user
 - [x] Share cars between users (view only)
 - [x] Price per km and price per threshold (for example: what 100 km costs)
-- [x] Amount owed and a "Paid" button that resets the trip
+- [x] Amount owed, paid in euros (for example in cash), with paying ahead as a credit
 - [x] Server settings for superusers: manage all accounts and cars
 - [x] Light and dark mode
 - [x] Works without a server, syncs when a server is added or can be reached again
@@ -25,7 +25,13 @@ price_per_threshold = price_per_km * km_threshold
 
 Supported fuel types: `diesel` and `e95` (petrol).
 
-The amount owed is `fuel_price * consumption / 100 * km_driven`. After paying, tap **Paid** to reset the trip (`km_driven`) to 0. The odometer (`total_km_driven`) is kept.
+The amount owed is `fuel_price * consumption / 100 * km_driven`. To pay, for example €10 in cash, tap the **Owed** tile. Pick the euros with the -/+ buttons, the €5 to €50 chips, **Whole trip** for the full owed amount, or tap the amount to type it. The app shows how many km that is at the current price and takes them off the trip:
+
+```
+km_paid = euros / price_per_km
+```
+
+Paying exactly the owed amount resets the trip to 0. Paying more makes the trip negative: the extra km are a credit that is taken off the next km you drive. The **Owed** tile then shows **Credit**, and the Trip row, the bar and the car list show the km credit. The credit is kept in km, so its value in euros follows the fuel price. You can also pay ahead when nothing is owed. To correct the trip by hand, tap **Trip** and type the km, negative for a credit. The odometer (`total_km_driven`) is never changed by paying.
 
 ## Project structure
 ```
@@ -102,7 +108,8 @@ Input limits (`422` when not met):
 | Field | Limit |
 | --- | --- |
 | `name` | 1 to 100 characters |
-| `km_threshold`, `km_driven`, `total_km_driven` | 0 to 10,000,000, decimals allowed |
+| `km_threshold`, `total_km_driven` | 0 to 10,000,000, decimals allowed |
+| `km_driven` | -10,000,000 to 10,000,000, decimals allowed. Negative is a credit |
 | `consumption` | 0 to 100 liters per 100 km |
 | `country_code` | 2 letters |
 
@@ -133,7 +140,7 @@ On a car you own, tap **Start** to measure a trip with GPS. Tracking keeps runni
 - In debug builds every GPS fix is logged with a `[Trip]` prefix (`adb logcat -s flutter`).
 
 ### Without a server
-Everything works without a server: adding, editing and deleting cars, the km counter, GPS trips and **Paid**. The data is saved on the phone only, so it is lost when the app is uninstalled. Fuel prices are fetched from fuel-prices.eu by the app, and the last price is kept for when there is no internet.
+Everything works without a server: adding, editing and deleting cars, the km counter, GPS trips and paying. The data is saved on the phone only, so it is lost when the app is uninstalled. Fuel prices are fetched from fuel-prices.eu by the app, and the last price is kept for when there is no internet.
 
 Only sharing, your user ID and server settings need a server.
 
@@ -141,7 +148,7 @@ Only sharing, your user ID and server settings need a server.
 Every change is saved on the phone first and shown right away. When a server is set up, changes are sent to it in order as soon as it can be reached. This means the server can run on your home network only: the app keeps working away from home and syncs when you are back.
 
 - Adding a server later sends everything made on the phone. Cars made on the phone are created on the server, then their km and other changes are applied.
-- Changes are applied on top of the latest server version of the car. Km added with the counter or a GPS trip are added to the km on the server, so km logged elsewhere are kept. **Paid** and editing Trip or Odometer set the value. Edited fields (name, threshold, consumption, fuel type, country) replace the server value.
+- Changes are applied on top of the latest server version of the car. Km added with the counter or a GPS trip are added to the km on the server, and km paid off with the **Owed** tile are taken off it, so km logged elsewhere are kept. Editing Trip or Odometer sets the value. Edited fields (name, threshold, consumption, fuel type, country) replace the server value.
 - A car made and deleted before syncing never reaches the server.
 - Changes the server rejects, for example for a car that was deleted or is no longer shared with you, are dropped.
 - The app retries every 30 seconds and when it is opened again. Tap the banner at the bottom to retry now. The banner shows how many changes wait and whether the server can be reached.
