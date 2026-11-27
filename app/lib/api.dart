@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 enum FuelType {
@@ -44,6 +45,8 @@ class Car {
   final String countryCode;
 
   Car copyWith({
+    int? id,
+    int? ownerId,
     String? name,
     double? kmDriven,
     double? kmTreshold,
@@ -52,9 +55,9 @@ class Car {
     FuelType? fuelType,
     String? countryCode,
   }) => Car(
-    id: id,
+    id: id ?? this.id,
     name: name ?? this.name,
-    ownerId: ownerId,
+    ownerId: ownerId ?? this.ownerId,
     kmDriven: kmDriven ?? this.kmDriven,
     kmTreshold: kmTreshold ?? this.kmTreshold,
     totalKmDriven: totalKmDriven ?? this.totalKmDriven,
@@ -131,6 +134,18 @@ class User {
   /// Only sent when a user is created.
   final int? authToken;
 
+  /// Used when no server is set up, or before the app first reached it. Server
+  /// user IDs start at 1.
+  static const local = User(
+    id: 0,
+    isSuperuser: false,
+    sharedCars: [],
+    ownedCars: [],
+  );
+
+  /// True when this is not a user on the server, see [local].
+  bool get isLocal => id == 0;
+
   User copyWith({List<Car>? sharedCars, List<Car>? ownedCars}) => User(
     id: id,
     name: name,
@@ -200,9 +215,11 @@ class OfflineException extends ApiException {
 
 /// Turns network failures and timeouts into [OfflineException].
 class _Client extends http.BaseClient {
+  _Client([http.Client? inner]) : _inner = inner ?? http.Client();
+
   static const _timeout = Duration(seconds: 8);
 
-  final _inner = http.Client();
+  final http.Client _inner;
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
@@ -218,7 +235,46 @@ class _Client extends http.BaseClient {
   }
 }
 
-final _client = _Client();
+var _client = _Client();
+
+/// Replaces the HTTP client, for tests.
+@visibleForTesting
+set httpClient(http.Client client) => _client = _Client(client);
+
+/// Latest weekly price per liter from fuel-prices.eu, used when the server
+/// cannot give a price. Throws [OfflineException] without internet.
+Future<double> fetchFuelPrice(String countryCode, FuelType fuelType) async {
+  final uri = Uri.https(
+    'www.fuel-prices.eu',
+    '/lang/api/country-history.php',
+    {'cc': countryCode.toUpperCase()},
+  );
+  final response = await _client.get(
+    uri,
+    headers: {'User-Agent': 'fuel-tracker/1.0', 'Accept': 'application/json'},
+  );
+  if (response.statusCode == 404) {
+    throw ApiException('No price data for this country');
+  }
+  if (response.statusCode != 200) {
+    throw ApiException('Could not get the fuel price (${response.statusCode})');
+  }
+  final Object? body;
+  try {
+    body = jsonDecode(response.body);
+  } on FormatException {
+    throw ApiException('Could not read the fuel price');
+  }
+  final prices = body is Map<String, dynamic> ? body[fuelType.value] : null;
+  if (prices is! List<dynamic>) {
+    throw ApiException('No ${fuelType.value} price for this country');
+  }
+  // Weekly prices, oldest first. Weeks without data are null.
+  for (final price in prices.reversed) {
+    if (price is num) return price.toDouble();
+  }
+  throw ApiException('No ${fuelType.value} price for this country');
+}
 
 class Api {
   Api({String? baseUrl, this.authToken})

@@ -11,10 +11,11 @@ The idea of this app to track how much km I have driven. I then convert it to fu
 - [x] Amount owed and a "Paid" button that resets the trip
 - [x] Server settings for superusers: manage all accounts and cars
 - [x] Light and dark mode
+- [x] Works without a server, syncs when a server is added or can be reached again
 
 ## How it works
 1. Add a car with its fuel type, consumption (liters per 100 km), country and km threshold.
-2. The server fetches the latest weekly fuel price for that country from [fuel-prices.eu](https://www.fuel-prices.eu).
+2. The latest weekly fuel price for that country comes from [fuel-prices.eu](https://www.fuel-prices.eu), through the server or fetched by the app itself when there is no server.
 3. The cost is calculated as:
 
 ```
@@ -33,6 +34,8 @@ server/   FastAPI server with a SQLite database
 ```
 
 ## Server
+The server is optional. Without it the app saves everything on the phone, see [Without a server](#without-a-server). Run a server to back up your cars, use them on more phones or share them with others.
+
 Requirements: Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 
 ```sh
@@ -112,15 +115,15 @@ flutter pub get
 flutter run
 ```
 
-In the app, go to **Settings > Authentication** and fill in the server URL and your auth token. Include `http://` in the URL, without it the app uses `https://`. The token is stored in secure storage.
+The app works right away, without a server. To connect a server, go to **Settings > Authentication** and fill in the server URL and your auth token. Include `http://` in the URL, without it the app uses `https://`. The token is stored in secure storage. Tap **Test connection** to check it and sync right away.
 
 ### Tabs
 - **Current car**: the car marked with a star in the Cars tab. Shows the trip, amount owed, prices, the km counter and GPS trips.
 - **Cars**: owned and shared cars with search. Tap the star to make a car the current car, tap **Add car** to create one.
-- **Settings**: dark mode, authentication and your user ID. Superusers also see **Server settings**.
+- **Settings**: dark mode, authentication and your user ID (only with a server). Superusers also see **Server settings**.
 
 ### Sharing
-To share a car, open it and tap **Share**, then enter the other user's ID. Users find their ID under **Settings > Your user ID**.
+To share a car, open it and tap **Share**, then enter the other user's ID. Users find their ID under **Settings > Your user ID**. Sharing needs a server that can be reached, and a car made on the phone can only be shared after it synced.
 
 ### GPS trips
 On a car you own, tap **Start** to measure a trip with GPS. Tracking keeps running while the screen is locked, with a notification. Tap **Stop** to see the distance and time, correct the km if needed, and add them to the car or discard the trip.
@@ -129,14 +132,26 @@ On a car you own, tap **Start** to measure a trip with GPS. Tracking keeps runni
 - The trip is kept in memory. It is lost when Android closes the app.
 - In debug builds every GPS fix is logged with a `[Trip]` prefix (`adb logcat -s flutter`).
 
-### Offline
-The app keeps a copy of your account, cars and prices on the phone. When the server cannot be reached it shows that copy, with a banner at the bottom.
+### Without a server
+Everything works without a server: adding, editing and deleting cars, the km counter, GPS trips and **Paid**. The data is saved on the phone only, so it is lost when the app is uninstalled. Fuel prices are fetched from fuel-prices.eu by the app, and the last price is kept for when there is no internet.
 
-Km changes (the counter, GPS trips, **Paid**, and editing Trip or Odometer) also work offline. They are saved on the phone and sent to the server in order when it can be reached again, applied on top of the latest server values. The app retries every 30 seconds, or tap the banner to retry now. Other changes, like the name or sharing, need a connection.
+Only sharing, your user ID and server settings need a server.
+
+### Syncing
+Every change is saved on the phone first and shown right away. When a server is set up, changes are sent to it in order as soon as it can be reached. This means the server can run on your home network only: the app keeps working away from home and syncs when you are back.
+
+- Adding a server later sends everything made on the phone. Cars made on the phone are created on the server, then their km and other changes are applied.
+- Changes are applied on top of the latest server version of the car. Km added with the counter or a GPS trip are added to the km on the server, so km logged elsewhere are kept. **Paid** and editing Trip or Odometer set the value. Edited fields (name, threshold, consumption, fuel type, country) replace the server value.
+- A car made and deleted before syncing never reaches the server.
+- Changes the server rejects, for example for a car that was deleted or is no longer shared with you, are dropped.
+- The app retries every 30 seconds and when it is opened again. Tap the banner at the bottom to retry now. The banner shows how many changes wait and whether the server can be reached.
+- Under **Settings > Authentication**, **Remove server** keeps your cars on the phone. Changes made after that sync when you add the same server and token again. With another server or token, the saved cars of the old account are no longer shown, but its waiting changes are kept and sync when you switch back.
+- The app calculates price per km and per threshold from the fuel price and the car on the phone, so changes that are not synced yet count. When the server cannot give the fuel price, the app asks fuel-prices.eu, then falls back to the last saved price.
 
 ## Security
 - The app talks to the server over plain HTTP (`usesCleartextTraffic`), so the auth token is sent unencrypted. This is fine on a home network. Put the server behind HTTPS before exposing it to the internet.
 - Auth tokens are stored unencrypted in `database.db`, so superusers can view them. Keep this file private.
+- When the server cannot give a fuel price, the app contacts fuel-prices.eu directly. It only sends the country code.
 - `/docs` remembers the token in the browser (`persistAuthorization`). Only use it on your own computer.
 
 ## Credits

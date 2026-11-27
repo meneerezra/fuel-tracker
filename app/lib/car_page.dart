@@ -48,6 +48,30 @@ class _CarPageState extends State<CarPage> {
     super.initState();
     _car = widget.car;
     _price = _loadPrice();
+    _repository.addListener(_onRepositoryChanged);
+  }
+
+  @override
+  void dispose() {
+    _repository.removeListener(_onRepositoryChanged);
+    super.dispose();
+  }
+
+  /// Shows the car as saved on the phone after a sync, for example with its
+  /// server ID once a car created on the phone is on the server.
+  void _onRepositoryChanged() {
+    final car = _repository.localCar(_car.id!);
+    if (car == null || !mounted) return;
+    final priceChanged =
+        car.id != _car.id ||
+        car.consumption != _car.consumption ||
+        car.kmTreshold != _car.kmTreshold ||
+        car.fuelType != _car.fuelType ||
+        car.countryCode != _car.countryCode;
+    setState(() {
+      _car = car;
+      if (priceChanged) _price = _loadPrice();
+    });
   }
 
   @override
@@ -62,9 +86,7 @@ class _CarPageState extends State<CarPage> {
 
   final _repository = CarRepository.instance;
 
-  Future<Api> _api() => _repository.api();
-
-  Future<CarPrice> _loadPrice() => _repository.getPrice(_car.id!);
+  Future<CarPrice> _loadPrice() => _repository.getPrice(_car);
 
   Future<void> _refresh() async {
     try {
@@ -81,60 +103,22 @@ class _CarPageState extends State<CarPage> {
     }
   }
 
-  /// Saves a km change. Works offline, the change is synced later.
-  Future<bool> _saveKm(KmChange change) async {
-    final car = await _repository.changeKm(_car, change);
+  /// Saves a km change. Works without a server, the change is synced later.
+  Future<bool> _saveKm(Future<Car> Function(Car car) change) async {
+    final car = await change(_car);
     if (mounted) setState(() => _car = car);
     return true;
   }
 
-  /// Saves other changes to the server. Needs a connection. Returns false
-  /// when saving failed.
-  Future<bool> _save(Car car) async {
-    setState(() => _saving = true);
-    try {
-      // The whole car is sent, so queued km changes must be on the server
-      // first or they would be counted twice.
-      await _repository.sync();
-      if (_repository.hasPending(car.id!)) {
-        throw ApiException(
-          'Km changes are still waiting to sync. Try again when online.',
-        );
-      }
-      final api = await _api();
-      final saved = await api.editCar(
-        id: car.id!,
-        name: car.name,
-        kmThreshold: car.kmTreshold,
-        kmDriven: car.kmDriven,
-        totalKmDriven: car.totalKmDriven,
-        consumption: car.consumption,
-        fuelType: car.fuelType,
-        countryCode: car.countryCode,
-      );
-      await _repository.carSaved(saved);
-      if (!mounted) return true;
-      setState(() {
-        _car = saved;
-        _price = _loadPrice();
-      });
-      return true;
-    } on OfflineException {
-      if (!mounted) return false;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Offline. Only km changes can be saved offline.'),
-        ),
-      );
-      return false;
-    } catch (error) {
-      if (!mounted) return false;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error.toString())));
-      return false;
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
+  /// Saves the name, threshold, consumption, fuel type or country. Works
+  /// without a server, the change is synced later.
+  Future<void> _save(Car car) async {
+    final saved = await _repository.editCar(_car, car);
+    if (!mounted) return;
+    setState(() {
+      _car = saved;
+      _price = _loadPrice();
+    });
   }
 
   /// Resets the trip after paying for the km driven. The odometer is kept.
@@ -174,7 +158,7 @@ class _CarPageState extends State<CarPage> {
     );
     if (confirmed != true) return;
 
-    final paid = await _saveKm(KmChange.resetTrip(widget.userId, _car.id!));
+    final paid = await _saveKm(_repository.resetTrip);
     if (!paid || !mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -221,11 +205,11 @@ class _CarPageState extends State<CarPage> {
 
     setState(() => _saving = true);
     try {
-      final api = await _api();
+      // Works without a server, the server is updated when it syncs.
       if (isOwner) {
-        await api.deleteCar(_car.id!);
+        await _repository.deleteCar(_car);
       } else {
-        await api.unshareCar(_car.id!, widget.userId!);
+        await _repository.leaveCar(_car);
       }
       if (!mounted) return;
       final onRemoved = widget.onRemoved;
@@ -243,7 +227,7 @@ class _CarPageState extends State<CarPage> {
   }
 
   Future<bool> _addKm(double km) =>
-      _saveKm(KmChange.add(widget.userId, _car.id!, km));
+      _saveKm((car) => _repository.addKm(car, km));
 
   Future<void> _editName() async {
     final name = await _showTextDialog(
@@ -424,9 +408,7 @@ class _CarPageState extends State<CarPage> {
                         decimals: 1,
                       );
                       if (km != null) {
-                        await _saveKm(
-                          KmChange.setTrip(widget.userId, _car.id!, km),
-                        );
+                        await _saveKm((car) => _repository.setTrip(car, km));
                       }
                     },
             ),
@@ -446,7 +428,7 @@ class _CarPageState extends State<CarPage> {
                       );
                       if (km != null) {
                         await _saveKm(
-                          KmChange.setOdometer(widget.userId, _car.id!, km),
+                          (car) => _repository.setOdometer(car, km),
                         );
                       }
                     },
@@ -521,8 +503,16 @@ class _CarPageState extends State<CarPage> {
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.share_outlined),
                 title: Text('Share', style: theme.textTheme.titleMedium),
-                subtitle: const Text('Let others view this car'),
+                // Sharing acts on other users, so it needs the server.
+                subtitle: Text(
+                  !_repository.hasServer
+                      ? 'Needs a server, see Settings > Authentication'
+                      : _car.id! < 0
+                      ? 'Possible once the car is synced to the server'
+                      : 'Let others view this car',
+                ),
                 trailing: const Icon(Icons.chevron_right),
+                enabled: _repository.hasServer && _car.id! > 0,
                 onTap: () => Navigator.push(
                   context,
                   MaterialPageRoute(

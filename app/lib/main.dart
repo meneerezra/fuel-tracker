@@ -17,7 +17,7 @@ Future<void> main() async {
   final storage = StorageService(prefs);
   const secureStorage = FlutterSecureStorage();
   final authStorage = AuthStorage(secureStorage);
-  CarRepository.init(storage, authStorage);
+  await CarRepository.init(storage, authStorage);
   runApp(FuelTrackerApp(storage: storage, authStorage: authStorage));
 }
 
@@ -96,6 +96,22 @@ class _FuelTrackerState extends State<FuelTracker> {
   late int? _currentCarId = widget.storage.getCurrentCarId();
   // Bumped when the home tab opens so it shows the latest car data.
   int _homeReloadToken = 0;
+
+  // Syncs when the app comes back, for example after getting home where the
+  // server is.
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onResume: CarRepository.instance.retry);
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
 
   void _setCurrentCar(int carId) {
     setState(() => _currentCarId = carId);
@@ -295,7 +311,8 @@ class _NavIconState extends State<_NavIcon>
   }
 }
 
-/// Shows when the server cannot be reached or km changes wait to sync.
+/// Shows when changes wait to sync, the server cannot be reached or the
+/// server gave an error. Hidden when no server is set up.
 class _SyncBanner extends StatelessWidget {
   const _SyncBanner();
 
@@ -309,26 +326,40 @@ class _SyncBanner extends StatelessWidget {
       listenable: repository,
       builder: (context, _) {
         final pending = repository.pendingCount;
-        final visible = repository.isOffline || pending > 0;
+        final error = repository.serverError;
+        final offline = repository.isOffline;
+        final visible =
+            repository.hasServer && (offline || error != null || pending > 0);
         final waiting = pending == 1
-            ? '1 km change waiting to sync'
-            : '$pending km changes waiting to sync';
-        final text = repository.isOffline
+            ? '1 change waiting to sync'
+            : '$pending changes waiting to sync';
+        final text = error != null
+            ? 'Server: $error'
+            : offline
             ? pending > 0
-                  ? 'Offline · $waiting'
-                  : 'Offline · showing saved data'
+                  ? 'Server not reachable · $waiting'
+                  : 'Server not reachable · showing saved data'
             : repository.isSyncing
-            ? 'Syncing km changes...'
+            ? 'Syncing...'
             : waiting;
+        // Not reaching the server is normal, for example away from home.
+        final background = error != null
+            ? scheme.errorContainer
+            : offline
+            ? scheme.surfaceContainerHighest
+            : scheme.secondaryContainer;
+        final foreground = error != null
+            ? scheme.onErrorContainer
+            : offline
+            ? scheme.onSurfaceVariant
+            : scheme.onSecondaryContainer;
 
         return AnimatedSize(
           duration: const Duration(milliseconds: 200),
           child: !visible
               ? const SizedBox(width: double.infinity)
               : Material(
-                  color: repository.isOffline
-                      ? scheme.errorContainer
-                      : scheme.secondaryContainer,
+                  color: background,
                   child: InkWell(
                     // Retry now instead of waiting for the next attempt.
                     onTap: repository.retry,
@@ -340,22 +371,20 @@ class _SyncBanner extends StatelessWidget {
                       child: Row(
                         children: [
                           Icon(
-                            repository.isOffline
+                            error != null
+                                ? Icons.error_outline
+                                : offline
                                 ? Icons.cloud_off
                                 : Icons.cloud_sync_outlined,
                             size: 18,
-                            color: repository.isOffline
-                                ? scheme.onErrorContainer
-                                : scheme.onSecondaryContainer,
+                            color: foreground,
                           ),
                           const SizedBox(width: 12),
                           Expanded(
                             child: Text(
                               text,
                               style: theme.textTheme.bodySmall?.copyWith(
-                                color: repository.isOffline
-                                    ? scheme.onErrorContainer
-                                    : scheme.onSecondaryContainer,
+                                color: foreground,
                               ),
                             ),
                           ),
@@ -363,9 +392,7 @@ class _SyncBanner extends StatelessWidget {
                             Text(
                               'Retry',
                               style: theme.textTheme.labelMedium?.copyWith(
-                                color: repository.isOffline
-                                    ? scheme.onErrorContainer
-                                    : scheme.onSecondaryContainer,
+                                color: foreground,
                               ),
                             ),
                         ],

@@ -35,6 +35,13 @@ class TripTracker extends ChangeNotifier {
   double? get lastAccuracy => _lastAccuracy;
   String? get lastError => _lastError;
   bool get isTracking => _carId != null;
+
+  /// A car created on the phone got its server ID. Keeps a running trip on it.
+  void carIdChanged(int from, int to) {
+    if (_carId != from) return;
+    _carId = to;
+    notifyListeners();
+  }
   double get km => _meters / 1000;
   Duration get elapsed => _startedAt == null
       ? Duration.zero

@@ -36,11 +36,17 @@ class _CarsPageState extends State<CarsPage> {
   final _search = TextEditingController();
   String _query = '';
 
+  final _repository = CarRepository.instance;
+
   @override
   void initState() {
     super.initState();
+    _repository.addListener(_showLocal);
     _user = _loadUser();
   }
+
+  /// Shows changes and synced cars without asking the server again.
+  void _showLocal() => setState(() => _user = Future.value(_repository.localUser()));
 
   @override
   void didUpdateWidget(CarsPage oldWidget) {
@@ -50,6 +56,7 @@ class _CarsPageState extends State<CarsPage> {
 
   @override
   void dispose() {
+    _repository.removeListener(_showLocal);
     _search.dispose();
     super.dispose();
   }
@@ -60,8 +67,8 @@ class _CarsPageState extends State<CarsPage> {
     setState(() => _query = '');
   }
 
-  // Falls back to the saved copy while offline.
-  Future<User> _loadUser() => CarRepository.instance.me();
+  // Falls back to the copy on the phone without a server.
+  Future<User> _loadUser() => _repository.me();
 
   Future<void> _refresh() async {
     final future = _loadUser();

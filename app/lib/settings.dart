@@ -28,6 +28,29 @@ class _SettingsPageState extends State<SettingsPage> {
   // Bumped to reload the account, for example after logging in with another
   // token.
   int _accountReload = 0;
+  final _repository = CarRepository.instance;
+  late bool _hadServer = _repository.hasServer;
+
+  @override
+  void initState() {
+    super.initState();
+    _repository.addListener(_onRepositoryChanged);
+  }
+
+  @override
+  void dispose() {
+    _repository.removeListener(_onRepositoryChanged);
+    super.dispose();
+  }
+
+  /// Reloads the account when a server is added or removed.
+  void _onRepositoryChanged() {
+    if (_repository.hasServer == _hadServer) return;
+    setState(() {
+      _hadServer = _repository.hasServer;
+      _accountReload++;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -58,6 +81,11 @@ class _SettingsPageState extends State<SettingsPage> {
             ListTile(
               leading: Icon(Icons.person),
               title: Text('Authentication'),
+              subtitle: Text(
+                _repository.hasServer
+                    ? 'Server and auth token'
+                    : 'Optional: add a server to sync and share',
+              ),
               onTap: () async {
                 await Navigator.push(
                   context,
@@ -109,6 +137,24 @@ class _AccountSectionState extends State<_AccountSection> {
     return FutureBuilder<User>(
       future: _user,
       builder: (context, snapshot) {
+        final repository = CarRepository.instance;
+        if (snapshot.data?.isLocal ?? false) {
+          // No user ID without a server account.
+          return ListTile(
+            leading: const Icon(Icons.phone_android),
+            title: Text(
+              repository.hasServer
+                  ? 'Not connected yet'
+                  : 'Saved on this phone only',
+            ),
+            subtitle: Text(
+              repository.hasServer
+                  ? 'Your user ID shows once the server can be reached'
+                  : 'Add a server under Authentication to sync and share cars',
+            ),
+            onTap: () => setState(() => _user = _load()),
+          );
+        }
         final user = snapshot.data;
         final idTile = ListTile(
           leading: const Icon(Icons.badge_outlined),

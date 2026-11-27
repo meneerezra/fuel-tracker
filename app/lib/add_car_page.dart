@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:fuel_tracker/api.dart';
+import 'package:fuel_tracker/car_repository.dart';
 import 'package:fuel_tracker/secure_storage.dart';
 import 'package:fuel_tracker/storage_service.dart';
 
-/// Form to create a car. Pops with the created [Car].
+/// Form to create a car. Pops with the created [Car]. Works without a server,
+/// the car is created on the server when it syncs.
 class AddCarPage extends StatefulWidget {
   final StorageService storage;
   final AuthStorage authStorage;
@@ -40,10 +42,7 @@ class _AddCarPageState extends State<AddCarPage> {
     if (!_formKey.currentState!.validate()) return;
     setState(() => _saving = true);
     try {
-      final token = await widget.authStorage.getAuthToken();
-      if (token == null) throw ApiException('Not logged in');
-      final api = Api(baseUrl: widget.storage.getServerUrl(), authToken: token);
-      final car = await api.createCar(
+      final car = await CarRepository.instance.createCar(
         name: _name.text.trim(),
         kmThreshold: _parseNumber(_threshold.text)!,
         fuelType: _fuelType,

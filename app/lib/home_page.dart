@@ -9,8 +9,12 @@ import 'package:fuel_tracker/storage_service.dart';
 /// then the first shared car.
 Car? pickCurrentCar(User user, int? currentCarId) {
   final cars = [...user.ownedCars, ...user.sharedCars];
+  // A car created on the phone gets another ID once it is synced.
+  final id = currentCarId == null
+      ? null
+      : CarRepository.instance.resolveId(currentCarId);
   for (final car in cars) {
-    if (car.id == currentCarId) return car;
+    if (car.id == id) return car;
   }
   return cars.isEmpty ? null : cars.first;
 }
@@ -40,10 +44,25 @@ class _HomePageState extends State<HomePage> {
   User? _user;
   Object? _error;
 
+  final _repository = CarRepository.instance;
+
   @override
   void initState() {
     super.initState();
+    _repository.addListener(_showLocal);
     _load();
+  }
+
+  @override
+  void dispose() {
+    _repository.removeListener(_showLocal);
+    super.dispose();
+  }
+
+  /// Shows changes and synced cars without asking the server again.
+  void _showLocal() {
+    if (_user == null) return;
+    setState(() => _user = _repository.localUser());
   }
 
   @override
@@ -57,8 +76,8 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _load() async {
     try {
-      // Falls back to the saved copy while offline.
-      final user = await CarRepository.instance.me();
+      // Falls back to the copy on the phone without a server.
+      final user = await _repository.me();
       if (!mounted) return;
       setState(() {
         _user = user;

@@ -44,39 +44,74 @@ class _AuthenticationPageState extends State<AuthenticationPage> {
     _saveTimer = Timer(const Duration(milliseconds: 400), _save);
   }
 
+  /// Saves the URL and token. Both empty means no server: the app then only
+  /// saves on the phone.
   Future<void> _save({bool showError = true}) async {
     final rawToken = _tokenController.text.trim();
     final newUrl = _urlController.text.trim();
-    int newToken;
 
-    try {
-      newToken = int.parse(rawToken);
-    } on Exception {
-      _tokenController.text = '';
-      if (showError && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Invalid auth token. Please enter a valid integer.'),
-          ),
-        );
+    if (rawToken.isEmpty) {
+      await widget.authStorage.clearTokens();
+    } else {
+      final newToken = int.tryParse(rawToken);
+      if (newToken == null) {
+        _tokenController.text = '';
+        if (showError && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Invalid auth token. Enter only digits.'),
+            ),
+          );
+        }
+        return;
       }
-      return;
+      await widget.authStorage.saveToken(newToken);
     }
-
-    final oldToken = await widget.authStorage.getAuthToken();
-    final oldUrl = widget.storage.getServerUrl();
-    await widget.authStorage.saveToken(newToken);
     await widget.storage.saveServerUrl(newUrl);
-    // The saved offline copy belongs to the old account or server.
-    if (oldToken != newToken || (oldUrl ?? '') != newUrl) {
-      await CarRepository.instance.clearCache();
-    }
+  }
+
+  /// Uses the app without a server. The cars stay on the phone and sync again
+  /// when the same server and token are added back.
+  Future<void> _removeServer() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Remove server?'),
+        content: const Text(
+          'Your cars stay on this phone and you can keep using the app. '
+          'Changes sync when you add the same server and token again.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    _saveTimer?.cancel();
+    _urlController.clear();
+    _tokenController.clear();
+    await _save();
+    await CarRepository.instance.serverChanged();
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
     _saveTimer?.cancel();
-    unawaited(_save(showError: false));
+    // Tell the repository once, not on every key, so a half typed URL does
+    // not count as another server.
+    unawaited(
+      _save(showError: false).then(
+        (_) => CarRepository.instance.serverChanged(),
+      ),
+    );
     _tokenController.dispose();
     _urlController.dispose();
     super.dispose();
@@ -92,6 +127,13 @@ class _AuthenticationPageState extends State<AuthenticationPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              Text(
+                'A server is optional. Without one, everything is saved on '
+                'this phone. With one, changes sync to it whenever it can be '
+                'reached, for example only on your home network.',
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+              const SizedBox(height: 8),
               TextFormField(
                 controller: _urlController,
                 decoration: const InputDecoration(
@@ -145,6 +187,10 @@ class _AuthenticationPageState extends State<AuthenticationPage> {
                     await api.me();
                     if (!mounted) return;
                     showAlert('Connection succeeded.');
+                    // Sync what was saved on the phone.
+                    _saveTimer?.cancel();
+                    await _save();
+                    await CarRepository.instance.serverChanged();
                   } catch (e) {
                     if (!mounted) return;
                     showAlert('Connection failed: $e');
@@ -152,6 +198,11 @@ class _AuthenticationPageState extends State<AuthenticationPage> {
                 },
                 child: Text("Test connection"),
               ),
+              if (CarRepository.instance.hasServer)
+                TextButton(
+                  onPressed: _removeServer,
+                  child: const Text('Remove server'),
+                ),
             ],
           ),
         ),
